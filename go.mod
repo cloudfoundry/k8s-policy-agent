@@ -5,8 +5,8 @@ go 1.27.3
 tool github.com/maxbrunsfeld/counterfeiter/v6
 
 require (
-	code.cloudfoundry.org/lager/v3 v3.96.0
-	code.cloudfoundry.org/policy_client v0.129.0
+	code.cloudfoundry.org/lager/v3 v3.97.0
+	code.cloudfoundry.org/policy_client v0.130.0
 	code.cloudfoundry.org/tlsconfig v0.70.0
 	github.com/cilium/cilium v1.20.5
 	github.com/onsi/ginkgo/v2 v2.34.0
@@ -22,7 +22,7 @@ require (
 )
 
 require (
-	code.cloudfoundry.org/cf-networking-helpers v0.103.0 // indirect
+	code.cloudfoundry.org/cf-networking-helpers v0.104.0 // indirect
 	dario.cat/mergo v1.0.2 // indirect
 	github.com/Azure/go-ansiterm v0.0.0-20261006220739-8c912ac31dd4 // indirect
 	github.com/Masterminds/semver/v3 v3.5.0 // indirect
