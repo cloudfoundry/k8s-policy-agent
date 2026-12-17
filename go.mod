@@ -8,7 +8,7 @@ require (
 	code.cloudfoundry.org/lager/v3 v3.97.0
 	code.cloudfoundry.org/policy_client v0.131.0
 	code.cloudfoundry.org/tlsconfig v0.70.0
-	github.com/cilium/cilium v1.20.5
+	github.com/cilium/cilium v1.20.6
 	github.com/onsi/ginkgo/v2 v2.35.0
 	github.com/onsi/gomega v1.44.0
 	github.com/projectcalico/api v0.0.0-20261109164636-b7f454a7c9f3
@@ -34,7 +34,7 @@ require (
 	github.com/cilium/ebpf v0.22.0 // indirect
 	github.com/cilium/hive v1.0.4 // indirect
 	github.com/cilium/lumberjack/v2 v2.4.2 // indirect
-	github.com/cilium/statedb v0.8.5 // indirect
+	github.com/cilium/statedb v0.8.6 // indirect
 	github.com/cilium/stream v0.0.1 // indirect
 	github.com/containerd/errdefs v1.0.0 // indirect
 	github.com/containerd/errdefs/pkg v0.3.0 // indirect
@@ -150,9 +150,9 @@ require (
 	go.yaml.in/yaml/v2 v2.4.4 // indirect
 	go.yaml.in/yaml/v3 v3.0.6 // indirect
 	go4.org/netipx v0.0.0-20231129151722-fdeea329fbba // indirect
-	golang.org/x/crypto v0.59.0 // indirect
+	golang.org/x/crypto v0.60.0 // indirect
 	golang.org/x/mod v0.43.0 // indirect
-	golang.org/x/net v0.63.0 // indirect
+	golang.org/x/net v0.64.0 // indirect
 	golang.org/x/oauth2 v0.36.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
 	golang.org/x/sys v0.50.0 // indirect
