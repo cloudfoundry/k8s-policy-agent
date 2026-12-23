@@ -13,7 +13,6 @@ type Translator interface {
 	GetType() client.Object
 	GetListType() client.ObjectList
 	TranslateASG(policy.SecurityGroup) (client.Object, error)
-	TranslatePolicy(string, map[string][]policy.Destination) (client.Object, error)
 	Equals(client.Object, client.Object) bool
 }
 

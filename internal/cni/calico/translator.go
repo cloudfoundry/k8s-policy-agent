@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -18,12 +17,10 @@ import (
 	projectcalicoapi "github.com/projectcalico/api/pkg/apis/projectcalico/v3"
 	"github.com/projectcalico/api/pkg/lib/numorstring"
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 )
 
 const (
-	appGUIDLabelKey    = "cloudfoundry.org/app-guid"
 	sourceTypeLabelKey = "cloudfoundry.org/source-type"
 	stagingSourceType  = "STG"
 )
@@ -66,63 +63,16 @@ func (t *translator) TranslateASG(asg policy.SecurityGroup) (client.Object, erro
 	}
 
 	return &projectcalicoapi.NetworkPolicy{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      asg.Guid,
-			Namespace: t.namespace,
-			Labels: map[string]string{
-				types.NetworkPoliciesAppLabelKey:      types.NetworkPoliciesAppLabelValue,
-				types.NetworkPoliciesRuleNameLabelKey: asg.Name,
-			},
+		Name:      asg.Guid,
+		Namespace: t.namespace,
+		Labels: map[string]string{
+			types.NetworkPoliciesAppLabelKey:      types.NetworkPoliciesAppLabelValue,
+			types.NetworkPoliciesRuleNameLabelKey: asg.Name,
 		},
 		Spec: projectcalicoapi.NetworkPolicySpec{
 			Selector: selector,
 			Types:    []projectcalicoapi.PolicyType{projectcalicoapi.PolicyTypeEgress},
 			Egress:   createCalicoEgressRulesFromASG(asg.Rules),
-		},
-	}, nil
-}
-
-// TranslatePolicy implements [cni.Translator].
-func (t *translator) TranslatePolicy(sourceID string, destinationMap map[string][]policy.Destination) (client.Object, error) {
-	egressRules := []projectcalicoapi.Rule{}
-
-	destinationIDs := make([]string, 0, len(destinationMap))
-	for destinationID := range destinationMap {
-		destinationIDs = append(destinationIDs, destinationID)
-	}
-	slices.Sort(destinationIDs)
-
-	for _, destinationID := range destinationIDs {
-		for _, dest := range destinationMap[destinationID] {
-			port, err := numorstring.PortFromRange(uint16(dest.Ports.Start), uint16(dest.Ports.End))
-			if err != nil {
-				log.Printf("invalid port range %d-%d (destination will be ignored): %v", dest.Ports.Start, dest.Ports.End, err)
-				continue
-			}
-
-			egressRules = append(egressRules, projectcalicoapi.Rule{
-				Action:   projectcalicoapi.Allow,
-				Protocol: new(numorstring.ProtocolFromString(strings.ToUpper(dest.Protocol))),
-				Destination: projectcalicoapi.EntityRule{
-					Selector: equalsSelector(appGUIDLabelKey, destinationID),
-					Ports:    []numorstring.Port{port},
-				},
-			})
-		}
-	}
-
-	return &projectcalicoapi.NetworkPolicy{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      fmt.Sprintf("c2c-%s", sourceID),
-			Namespace: t.namespace,
-			Labels: map[string]string{
-				types.NetworkPoliciesAppLabelKey: types.NetworkPoliciesAppLabelValue,
-			},
-		},
-		Spec: projectcalicoapi.NetworkPolicySpec{
-			Selector: equalsSelector(appGUIDLabelKey, sourceID),
-			Types:    []projectcalicoapi.PolicyType{projectcalicoapi.PolicyTypeEgress},
-			Egress:   egressRules,
 		},
 	}, nil
 }

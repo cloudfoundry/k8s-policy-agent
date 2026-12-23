@@ -9,6 +9,7 @@ import (
 
 	"code.cloudfoundry.org/lager/v3"
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/selection"
@@ -66,6 +67,9 @@ func NewRuntimeManager(ctx context.Context, logger lager.Logger, config *config.
 				&corev1.Pod{}: {
 					Label: labels.NewSelector().Add(*podSelector),
 				},
+				&networkingv1.NetworkPolicy{}: {
+					Label: labels.NewSelector().Add(*networkPolicySelector),
+				},
 				runtimeManager.translator.GetType(): {
 					Label: labels.NewSelector().Add(*networkPolicySelector),
 				},
@@ -76,7 +80,7 @@ func NewRuntimeManager(ctx context.Context, logger lager.Logger, config *config.
 		return nil, err
 	}
 
-	if _, err := runtimeManager.mgr.GetCache().GetInformer(ctx, &corev1.Pod{}); err != nil {
+	if _, err := runtimeManager.mgr.GetCache().GetInformer(ctx, &networkingv1.NetworkPolicy{}); err != nil {
 		return nil, err
 	}
 

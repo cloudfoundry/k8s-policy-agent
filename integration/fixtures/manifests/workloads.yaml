@@ -59,3 +59,17 @@ spec:
   - name: container
     image: busybox
     command: ["sleep", "3600"]
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: c2c-destination-pod
+  namespace: cf-workloads
+  labels:
+    app: c2c-destination-pod
+    cloudfoundry.org/app-guid: "e5f6a7b8-c9d0-1e2f-3a4b-5c6d7e8f9a0b"
+spec:
+  containers:
+  - name: container
+    image: busybox
+    command: ["sh", "-c", "echo ok > /tmp/index.html && httpd -f -p 80 -h /tmp"]

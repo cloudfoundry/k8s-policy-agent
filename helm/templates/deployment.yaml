@@ -27,6 +27,10 @@ spec:
               value: {{ .Values.pollInterval }}
             - name: CNI
               value: {{ .Values.cni }}
+            - name: ENABLE_ASGS
+              value: {{ .Values.enableASGs | quote }}
+            - name: ENABLE_POLICIES
+              value: {{ .Values.enablePolicies | quote }}
           {{- if .Values.resources }}
           resources:
             {{- toYaml .Values.resources | nindent 12 }}

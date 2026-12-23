@@ -26,6 +26,8 @@ type Config struct {
 	TLSKeyPath            string
 	TLSCAPath             string
 	CNI                   string
+	EnableASGs            bool
+	EnablePolicies        bool
 }
 
 func Load() *Config {
@@ -38,6 +40,8 @@ func Load() *Config {
 		TLSKeyPath:            getEnvOrDefault("TLS_KEY_PATH", DefaultTLSKeyPath),
 		TLSCAPath:             getEnvOrDefault("TLS_CA_PATH", DefaultTLSCAPath),
 		CNI:                   getEnvOrDefault("CNI", DefaultCNI),
+		EnableASGs:            getBoolOrDefault("ENABLE_ASGS", true),
+		EnablePolicies:        getBoolOrDefault("ENABLE_POLICIES", true),
 	}
 }
 
@@ -79,4 +83,12 @@ func getPerPageSecurityGroups() int {
 	}
 
 	return perPage
+}
+
+func getBoolOrDefault(key string, defaultValue bool) bool {
+	value, err := strconv.ParseBool(getEnvOrDefault(key, strconv.FormatBool(defaultValue)))
+	if err != nil {
+		panic("'" + key + "' environment variable must be a boolean: " + err.Error())
+	}
+	return value
 }

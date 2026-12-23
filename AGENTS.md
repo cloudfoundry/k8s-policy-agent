@@ -8,9 +8,11 @@ file covers how the repo is built and how to work in it effectively.
 
 An alternative to Cloud Foundry's `vxlan-policy-agent` for Kubernetes, written in Go.
 It polls the Cloud Foundry policy server over mutual TLS and translates application
-security groups (ASGs) and container-to-container (C2C) policies into CNI resources:
-`CiliumNetworkPolicy` for Cilium or `NetworkPolicy` from the Calico API. Both backends
-are supported. Use `code.cloudfoundry.org/k8s-policy-agent` as the Go import path.
+security groups (ASGs) into CNI resources (`CiliumNetworkPolicy` for Cilium or
+`NetworkPolicy` from the Calico API) and container-to-container (C2C) policies into
+native `networking.k8s.io/v1` `NetworkPolicy` resources. Both CNI backends are
+supported, and ASGs and C2C policies can be enabled separately. Use
+`code.cloudfoundry.org/k8s-policy-agent` as the Go import path.
 
 The agent discovers space GUIDs from labeled pods, fetches policies and security
 groups, then reconciles the desired resources: create missing policies, update
@@ -23,7 +25,7 @@ changed policies, and remove obsolete policies labeled `app=policy-agent`.
 | `cmd/policy-agent/main.go` | Startup, dependency wiring, logging, and shutdown signals. |
 | `internal/agent/` | Polling loop, policy-server mTLS client, controller-runtime manager and cache. |
 | `internal/config/` | Environment variables, defaults, and parsing. |
-| `internal/reconciler/` | CNI-independent policy lifecycle and C2C aggregation. |
+| `internal/reconciler/` | CNI-independent policy lifecycle and C2C translation to native NetworkPolicies. |
 | `internal/cni/` | Translator interface and backend selection. |
 | `internal/cni/{cilium,calico}/` | Backend-specific selectors, rules, resource types, and equality checks. |
 | `internal/cni/util/` | Shared IP range utilities. |
@@ -60,6 +62,8 @@ see `internal/config/config.go` for the authoritative definitions.
 | `TLS_CERT_PATH` | `/etc/ssl/certs/policy-agent/tls.crt`. |
 | `TLS_KEY_PATH` | `/etc/ssl/certs/policy-agent/tls.key`. |
 | `TLS_CA_PATH` | `/etc/ssl/certs/policy-agent/ca.crt`. |
+| `ENABLE_ASGS` | `true`; when `false`, the agent's ASG policies are deleted. |
+| `ENABLE_POLICIES` | `true`; C2C policies. When `false`, the agent's C2C policies are deleted. |
 
 For deployment, use `helm/`; supply `certificateSecret` and set the CNI and policy
 server address for the target cluster. The integration values files show working

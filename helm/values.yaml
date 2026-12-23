@@ -1,6 +1,9 @@
 resources: ~
 pollInterval: 5s
 
+enableASGs: true
+enablePolicies: true
+
 policyServer:
   address: https://policy-server.{{ .Release.Namespace }}.svc.cluster.local:4003
 

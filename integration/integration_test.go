@@ -14,6 +14,8 @@ import (
 	"github.com/testcontainers/testcontainers-go"
 	"github.com/testcontainers/testcontainers-go/wait"
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	"k8s.io/client-go/kubernetes/scheme"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -309,6 +311,39 @@ var _ = Describe("PolicyAgent", Ordered, func() {
 			shouldHaveICMPConnectivity("running-pod", ip, false)
 		})
 	})
+
+	Describe("C2C connectivity", func() {
+		It("allows traffic from the source app to the destination app, together with its ASGs", func() {
+			echoIP, err := echoContainer.ContainerIP(context.TODO())
+			Expect(err).NotTo(HaveOccurred())
+
+			destination := &corev1.Pod{}
+			Expect(clt.Get(context.Background(), client.ObjectKey{Namespace: "cf-workloads", Name: "c2c-destination-pod"}, destination)).To(Succeed())
+			destinationIP := destination.Status.PodIP
+
+			By("Not having any policy")
+			waitForPolicies(0)
+
+			shouldHaveHTTPConnectivity("running-pod", destinationIP, false)
+
+			By("Having a C2C policy from the app of running-pod to the destination app")
+			Expect(applyToPostgres("./fixtures/sql/c2c.sql")).To(Succeed())
+
+			waitForPolicies(1)
+
+			shouldHaveHTTPConnectivity("running-pod", destinationIP, true)
+			shouldHaveHTTPConnectivity("different-space-running-pod", destinationIP, false)
+			shouldHaveHTTPConnectivity("running-pod", echoIP, false)
+
+			By("Also having an ASG for the space of running-pod")
+			Expect(applyToPostgres("./fixtures/sql/space_bound.sql")).To(Succeed())
+
+			waitForPolicies(2)
+
+			shouldHaveHTTPConnectivity("running-pod", destinationIP, true)
+			shouldHaveHTTPConnectivity("running-pod", echoIP, true)
+		})
+	})
 })
 
 func wgetPort80(pod string, destination string) bool {
@@ -360,18 +395,15 @@ func waitForWorkloads() {
 
 func waitForPolicies(expected int) {
 	EventuallyWithOffset(1, func() int {
-		switch os.Getenv(cniEnvironmentVariable) {
-		case "calico":
-			policies := &projectcalicoapi.NetworkPolicyList{}
-			err := clt.List(context.Background(), policies, &client.ListOptions{Namespace: "cf-workloads"})
-			ExpectWithOffset(1, err).NotTo(HaveOccurred())
-			return len(policies.Items)
-		default:
-			policies := &ciliumv2.CiliumNetworkPolicyList{}
-			err := clt.List(context.Background(), policies, &client.ListOptions{Namespace: "cf-workloads"})
-			ExpectWithOffset(1, err).NotTo(HaveOccurred())
-			return len(policies.Items)
+		var asgPolicies client.ObjectList = &ciliumv2.CiliumNetworkPolicyList{}
+		if os.Getenv(cniEnvironmentVariable) == "calico" {
+			asgPolicies = &projectcalicoapi.NetworkPolicyList{}
 		}
+		c2cPolicies := &networkingv1.NetworkPolicyList{}
+
+		ExpectWithOffset(1, clt.List(context.Background(), asgPolicies, &client.ListOptions{Namespace: "cf-workloads"})).To(Succeed())
+		ExpectWithOffset(1, clt.List(context.Background(), c2cPolicies, &client.ListOptions{Namespace: "cf-workloads"})).To(Succeed())
+		return meta.LenList(asgPolicies) + len(c2cPolicies.Items)
 	}, "30s", "1s").To(Equal(expected))
 }
 

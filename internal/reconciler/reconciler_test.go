@@ -3,6 +3,7 @@ package reconciler_test
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 
 	"code.cloudfoundry.org/k8s-policy-agent/internal/cni"
@@ -19,11 +20,16 @@ import (
 	. "github.com/onsi/gomega"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	. "github.com/onsi/gomega/gstruct"
+	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/intstr"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	"k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/utils/ptr"
 )
 
 func init() {
@@ -61,24 +67,25 @@ var _ = Describe("Reconciler", func() {
 		It("removes obsolete security groups and C2C policies", func() {
 			fakeClient = fake.NewFakeClient(
 				&ciliumv2.CiliumNetworkPolicy{
-					ObjectMeta: metav1.ObjectMeta{
-						Name:      "old-asg",
-						Namespace: config.Namespace,
-						Labels: map[string]string{
-							"app":       "policy-agent",
-							"rule-name": "old-asg",
-						},
+					Name:      "old-asg",
+					Namespace: config.Namespace,
+					Labels: map[string]string{
+						"app":       "policy-agent",
+						"rule-name": "old-asg",
 					},
 				},
 				&ciliumv2.CiliumNetworkPolicy{
-					ObjectMeta: metav1.ObjectMeta{
-						Name:      "c2c-old-app-guid",
-						Namespace: config.Namespace,
-						Labels: map[string]string{
-							"app":       "policy-agent",
-							"rule-name": "c2c-old-app-guid",
-						},
+					Name:      "c2c-old-app-guid",
+					Namespace: config.Namespace,
+					Labels: map[string]string{
+						"app":       "policy-agent",
+						"rule-name": "c2c-old-app-guid",
 					},
+				},
+				&networkingv1.NetworkPolicy{
+					Name:      "c2c-old-app-guid",
+					Namespace: config.Namespace,
+					Labels:    map[string]string{"app": "policy-agent"},
 				},
 			)
 			reconciler := reconciler.New(fakeClient, translator, config, logger)
@@ -88,9 +95,93 @@ var _ = Describe("Reconciler", func() {
 			policies := ciliumv2.CiliumNetworkPolicyList{}
 			Expect(fakeClient.List(context.Background(), &policies, ctrlclient.InNamespace(config.Namespace))).To(Succeed())
 			Expect(policies.Items).To(HaveLen(0))
+
+			netpols := networkingv1.NetworkPolicyList{}
+			Expect(fakeClient.List(context.Background(), &netpols, ctrlclient.InNamespace(config.Namespace))).To(Succeed())
+			Expect(netpols.Items).To(HaveLen(0))
 		})
 
-		It("should raise error for noop policy", func() {
+		It("does not touch policies it does not own", func() {
+			fakeClient = fake.NewFakeClient(
+				&networkingv1.NetworkPolicy{
+					Name: "cf-apps-egress", Namespace: config.Namespace,
+				},
+				&networkingv1.NetworkPolicy{
+					Name: "c2c-other-app", Namespace: "other-namespace",
+					Labels: map[string]string{"app": "policy-agent"},
+				},
+			)
+			reconciler := reconciler.New(fakeClient, translator, config, logger)
+
+			Expect(reconciler.Reconcile(nil, nil)).To(Succeed())
+
+			netpols := networkingv1.NetworkPolicyList{}
+			Expect(fakeClient.List(context.Background(), &netpols)).To(Succeed())
+			Expect(netpols.Items).To(HaveLen(2))
+		})
+
+		It("removes obsolete security groups even when C2C policies fail", func() {
+			fakeClient = interceptor.NewClient(
+				fake.NewFakeClient(&ciliumv2.CiliumNetworkPolicy{
+					Name: "old-asg", Namespace: config.Namespace,
+					Labels: map[string]string{"app": "policy-agent"},
+				}),
+				interceptor.Funcs{
+					Create: func(ctx context.Context, c ctrlclient.WithWatch, obj ctrlclient.Object, opts ...ctrlclient.CreateOption) error {
+						if _, ok := obj.(*networkingv1.NetworkPolicy); ok {
+							return errors.New("rejected")
+						}
+						return c.Create(ctx, obj, opts...)
+					},
+				},
+			)
+			reconciler := reconciler.New(fakeClient, translator, config, logger)
+
+			Expect(reconciler.Reconcile(nil, []*policy.Policy{
+				{
+					Source:      policy.Source{ID: "app-guid-1"},
+					Destination: policy.Destination{ID: "app-guid-2", Protocol: "tcp", Ports: policy.Ports{Start: 8080, End: 8080}},
+				},
+			})).To(MatchError(ContainSubstring("rejected")))
+
+			cnps := ciliumv2.CiliumNetworkPolicyList{}
+			Expect(fakeClient.List(context.Background(), &cnps)).To(Succeed())
+			Expect(cnps.Items).To(BeEmpty())
+		})
+
+		It("replaces CNI-specific C2C policies of older versions with NetworkPolicies", func() {
+			fakeClient = fake.NewFakeClient(&ciliumv2.CiliumNetworkPolicy{
+				Name:      "c2c-app-guid-1",
+				Namespace: config.Namespace,
+				Labels:    map[string]string{"app": "policy-agent"},
+			})
+			reconciler := reconciler.New(fakeClient, translator, config, logger)
+
+			Expect(reconciler.Reconcile(nil, []*policy.Policy{
+				{
+					Source: policy.Source{ID: "app-guid-1"},
+					Destination: policy.Destination{
+						ID:       "app-guid-2",
+						Protocol: "tcp",
+						Ports:    policy.Ports{Start: 8080, End: 8080},
+					},
+				},
+			})).To(Succeed())
+
+			cnps := ciliumv2.CiliumNetworkPolicyList{}
+			Expect(fakeClient.List(context.Background(), &cnps, ctrlclient.InNamespace(config.Namespace))).To(Succeed())
+			Expect(cnps.Items).To(BeEmpty())
+
+			netpol := &networkingv1.NetworkPolicy{}
+			Expect(fakeClient.Get(context.Background(), ctrlclient.ObjectKey{Namespace: config.Namespace, Name: "c2c-app-guid-1"}, netpol)).To(Succeed())
+		})
+
+		It("skips an untranslatable ASG without blocking the removal of obsolete ones", func() {
+			fakeClient = fake.NewFakeClient(&ciliumv2.CiliumNetworkPolicy{
+				Name:      "old-asg",
+				Namespace: config.Namespace,
+				Labels:    map[string]string{"app": "policy-agent"},
+			})
 			reconciler := reconciler.New(fakeClient, translator, config, logger)
 
 			Expect(reconciler.Reconcile([]policy.SecurityGroup{
@@ -104,7 +195,11 @@ var _ = Describe("Reconciler", func() {
 							Ports:       "80,443",
 						},
 					},
-				}}, []*policy.Policy{})).To(MatchError(ContainSubstring("no specs")))
+				}}, []*policy.Policy{})).To(Succeed())
+
+			policies := ciliumv2.CiliumNetworkPolicyList{}
+			Expect(fakeClient.List(context.Background(), &policies, ctrlclient.InNamespace(config.Namespace))).To(Succeed())
+			Expect(policies.Items).To(BeEmpty())
 		})
 
 		It("creates new security groups and C2C policies", func() {
@@ -178,7 +273,7 @@ var _ = Describe("Reconciler", func() {
 
 			policies := ciliumv2.CiliumNetworkPolicyList{}
 			Expect(fakeClient.List(context.Background(), &policies, ctrlclient.InNamespace(config.Namespace))).To(Succeed())
-			Expect(policies.Items).To(HaveLen(6))
+			Expect(policies.Items).To(HaveLen(4))
 
 			Expect(policies.Items).To(ContainElements(
 				MatchFields(IgnoreExtras, Fields{
@@ -221,14 +316,21 @@ var _ = Describe("Reconciler", func() {
 						}),
 					}),
 				}),
+			))
+
+			netpols := networkingv1.NetworkPolicyList{}
+			Expect(fakeClient.List(context.Background(), &netpols, ctrlclient.InNamespace(config.Namespace))).To(Succeed())
+			Expect(netpols.Items).To(ConsistOf(
 				MatchFields(IgnoreExtras, Fields{
 					"ObjectMeta": MatchFields(IgnoreExtras, Fields{
-						"Name": Equal("c2c-app-guid-1"),
+						"Name":   Equal("c2c-app-guid-1"),
+						"Labels": Equal(map[string]string{"app": "policy-agent"}),
 					}),
 				}),
 				MatchFields(IgnoreExtras, Fields{
 					"ObjectMeta": MatchFields(IgnoreExtras, Fields{
-						"Name": Equal("c2c-app-guid-3"),
+						"Name":   Equal("c2c-app-guid-3"),
+						"Labels": Equal(map[string]string{"app": "policy-agent"}),
 					}),
 				}),
 			))
@@ -236,22 +338,18 @@ var _ = Describe("Reconciler", func() {
 
 		It("updates existing security groups and C2C policies", func() {
 			asgPolicy := &ciliumv2.CiliumNetworkPolicy{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      "tcp",
-					Namespace: config.Namespace,
-					Labels: map[string]string{
-						"app":       "policy-agent",
-						"rule-name": "tcp",
-					},
+				Name:      "tcp",
+				Namespace: config.Namespace,
+				Labels: map[string]string{
+					"app":       "policy-agent",
+					"rule-name": "tcp",
 				},
 				Specs: ciliumapi.Rules{
 					&ciliumapi.Rule{
 						Egress: []ciliumapi.EgressRule{
 							{
-								EgressCommonRule: ciliumapi.EgressCommonRule{
-									ToCIDR: ciliumapi.CIDRSlice{
-										ciliumapi.CIDR("2.2.2.2"),
-									},
+								ToCIDR: ciliumapi.CIDRSlice{
+									ciliumapi.CIDR("2.2.2.2"),
 								},
 								ToPorts: ciliumapi.PortRules{
 									{
@@ -268,31 +366,13 @@ var _ = Describe("Reconciler", func() {
 					},
 				},
 			}
-			c2cPolicy := &ciliumv2.CiliumNetworkPolicy{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      "c2c-app-guid-1",
-					Namespace: config.Namespace,
-					Labels: map[string]string{
-						"app":       "policy-agent",
-						"rule-name": "c2c-app-guid-1",
-					},
-				},
-				Specs: ciliumapi.Rules{
-					&ciliumapi.Rule{
-						Egress: []ciliumapi.EgressRule{
-							{
-								ToPorts: ciliumapi.PortRules{
-									{
-										Ports: []ciliumapi.PortProtocol{
-											{
-												Port:     "9000",
-												Protocol: ciliumapi.ProtoTCP,
-											},
-										},
-									},
-								},
-							},
-						},
+			c2cPolicy := &networkingv1.NetworkPolicy{
+				Name:      "c2c-app-guid-1",
+				Namespace: config.Namespace,
+				Labels:    map[string]string{"app": "policy-agent"},
+				Spec: networkingv1.NetworkPolicySpec{
+					Egress: []networkingv1.NetworkPolicyEgressRule{
+						{Ports: []networkingv1.NetworkPolicyPort{{Port: new(intstr.FromInt32(9000))}}},
 					},
 				},
 			}
@@ -339,14 +419,12 @@ var _ = Describe("Reconciler", func() {
 			}))
 
 			Expect(fakeClient.Get(context.Background(), ctrlclient.ObjectKeyFromObject(c2cPolicy), c2cPolicy)).To(Succeed())
-			Expect(c2cPolicy.ObjectMeta.Name).To(Equal("c2c-app-guid-1"))
-			Expect(c2cPolicy.Specs).To(HaveLen(1))
-			Expect(c2cPolicy.Specs[0].Egress).To(HaveLen(1))
-			Expect(c2cPolicy.Specs[0].Egress[0].ToPorts[0].Ports).To(ContainElement(MatchFields(IgnoreExtras, Fields{
-				"Port":     Equal("8080"),
-				"EndPort":  Equal(int32(8080)),
-				"Protocol": Equal(ciliumapi.ProtoTCP),
-			})))
+			Expect(c2cPolicy.Spec.Egress).To(HaveLen(1))
+			Expect(c2cPolicy.Spec.Egress[0].Ports).To(ConsistOf(networkingv1.NetworkPolicyPort{
+				Protocol: ptr.To(corev1.ProtocolTCP),
+				Port:     new(intstr.FromInt32(8080)),
+				EndPort:  new(int32(8080)),
+			}))
 		})
 
 		It("skips update of unchanged security groups", func() {
@@ -365,13 +443,11 @@ var _ = Describe("Reconciler", func() {
 				},
 			}
 			ciliumPolicy := &ciliumv2.CiliumNetworkPolicy{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      "tcp",
-					Namespace: config.Namespace,
-					Labels: map[string]string{
-						"app":       "policy-agent",
-						"rule-name": "tcp",
-					},
+				Name:      "tcp",
+				Namespace: config.Namespace,
+				Labels: map[string]string{
+					"app":       "policy-agent",
+					"rule-name": "tcp",
 				},
 				Specs: ciliumapi.Rules{
 					&ciliumapi.Rule{
@@ -388,10 +464,8 @@ var _ = Describe("Reconciler", func() {
 						},
 						Egress: []ciliumapi.EgressRule{
 							{
-								EgressCommonRule: ciliumapi.EgressCommonRule{
-									ToCIDR: ciliumapi.CIDRSlice{
-										ciliumapi.CIDR("4.4.4.4/32"),
-									},
+								ToCIDR: ciliumapi.CIDRSlice{
+									ciliumapi.CIDR("4.4.4.4/32"),
 								},
 								ToPorts: ciliumapi.PortRules{
 									{
@@ -422,6 +496,31 @@ var _ = Describe("Reconciler", func() {
 			Expect(logs).To(ContainSubstring("unchanged"))
 		})
 
+		It("skips update of unchanged C2C policies", func() {
+			reconciler := reconciler.New(fakeClient, translator, config, logger)
+			policies := []*policy.Policy{
+				{
+					Source:      policy.Source{ID: "app-guid-1"},
+					Destination: policy.Destination{ID: "app-guid-2", Protocol: "tcp", Ports: policy.Ports{Start: 8080, End: 8080}},
+				},
+				{
+					Source:      policy.Source{ID: "app-guid-1"},
+					Destination: policy.Destination{ID: "app-guid-3", Protocol: "tcp", Ports: policy.Ports{Start: 9090, End: 9090}},
+				},
+			}
+			Expect(reconciler.Reconcile(nil, policies)).To(Succeed())
+
+			key := ctrlclient.ObjectKey{Namespace: config.Namespace, Name: "c2c-app-guid-1"}
+			created := &networkingv1.NetworkPolicy{}
+			Expect(fakeClient.Get(context.Background(), key, created)).To(Succeed())
+
+			Expect(reconciler.Reconcile(nil, policies)).To(Succeed())
+
+			current := &networkingv1.NetworkPolicy{}
+			Expect(fakeClient.Get(context.Background(), key, current)).To(Succeed())
+			Expect(current.ResourceVersion).To(Equal(created.ResourceVersion))
+		})
+
 		It("aggregates multiple C2C policies for the same source and destination", func() {
 			reconciler := reconciler.New(fakeClient, translator, config, logger)
 
@@ -438,22 +537,33 @@ var _ = Describe("Reconciler", func() {
 					Source: policy.Source{ID: "app-guid-1"},
 					Destination: policy.Destination{
 						ID:       "app-guid-2",
-						Protocol: "tcp",
-						Ports:    policy.Ports{Start: 9090, End: 9090},
+						Protocol: "udp",
+						Ports:    policy.Ports{Start: 9000, End: 9090},
 					},
 				},
 			}
 
 			Expect(reconciler.Reconcile(nil, policies)).To(Succeed())
 
-			cnpList := ciliumv2.CiliumNetworkPolicyList{}
-			Expect(fakeClient.List(context.Background(), &cnpList, ctrlclient.InNamespace(config.Namespace))).To(Succeed())
-			Expect(cnpList.Items).To(HaveLen(1))
-
-			cnp := cnpList.Items[0]
-			Expect(cnp.Name).To(Equal("c2c-app-guid-1"))
-			Expect(cnp.Specs[0].Egress).To(HaveLen(1))
-			Expect(cnp.Specs[0].Egress[0].ToPorts[0].Ports).To(HaveLen(2))
+			netpols := networkingv1.NetworkPolicyList{}
+			Expect(fakeClient.List(context.Background(), &netpols, ctrlclient.InNamespace(config.Namespace))).To(Succeed())
+			Expect(netpols.Items).To(HaveLen(1))
+			Expect(netpols.Items[0].Name).To(Equal("c2c-app-guid-1"))
+			Expect(netpols.Items[0].Spec).To(Equal(networkingv1.NetworkPolicySpec{
+				PodSelector: metav1.LabelSelector{MatchLabels: map[string]string{"cloudfoundry.org/app-guid": "app-guid-1"}},
+				PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeEgress},
+				Egress: []networkingv1.NetworkPolicyEgressRule{
+					{
+						To: []networkingv1.NetworkPolicyPeer{
+							{PodSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"cloudfoundry.org/app-guid": "app-guid-2"}}},
+						},
+						Ports: []networkingv1.NetworkPolicyPort{
+							{Protocol: ptr.To(corev1.ProtocolTCP), Port: new(intstr.FromInt32(8080)), EndPort: new(int32(8080))},
+							{Protocol: ptr.To(corev1.ProtocolUDP), Port: new(intstr.FromInt32(9000)), EndPort: new(int32(9090))},
+						},
+					},
+				},
+			}))
 		})
 
 		It("creates separate egress rules for different C2C destinations", func() {
@@ -463,30 +573,31 @@ var _ = Describe("Reconciler", func() {
 				{
 					Source: policy.Source{ID: "app-guid-1"},
 					Destination: policy.Destination{
-						ID:       "app-guid-2",
+						ID:       "app-guid-3",
 						Protocol: "tcp",
-						Ports:    policy.Ports{Start: 8080, End: 8080},
+						Ports:    policy.Ports{Start: 9090, End: 9090},
 					},
 				},
 				{
 					Source: policy.Source{ID: "app-guid-1"},
 					Destination: policy.Destination{
-						ID:       "app-guid-3",
+						ID:       "app-guid-2",
 						Protocol: "tcp",
-						Ports:    policy.Ports{Start: 9090, End: 9090},
+						Ports:    policy.Ports{Start: 8080, End: 8080},
 					},
 				},
 			}
 
 			Expect(reconciler.Reconcile(nil, policies)).To(Succeed())
 
-			cnpList := ciliumv2.CiliumNetworkPolicyList{}
-			Expect(fakeClient.List(context.Background(), &cnpList, ctrlclient.InNamespace(config.Namespace))).To(Succeed())
-			Expect(cnpList.Items).To(HaveLen(1))
+			netpols := networkingv1.NetworkPolicyList{}
+			Expect(fakeClient.List(context.Background(), &netpols, ctrlclient.InNamespace(config.Namespace))).To(Succeed())
+			Expect(netpols.Items).To(HaveLen(1))
 
-			cnp := cnpList.Items[0]
-			Expect(cnp.Name).To(Equal("c2c-app-guid-1"))
-			Expect(cnp.Specs[0].Egress).To(HaveLen(2))
+			egress := netpols.Items[0].Spec.Egress
+			Expect(egress).To(HaveLen(2))
+			Expect(egress[0].To[0].PodSelector.MatchLabels).To(Equal(map[string]string{"cloudfoundry.org/app-guid": "app-guid-2"}))
+			Expect(egress[1].To[0].PodSelector.MatchLabels).To(Equal(map[string]string{"cloudfoundry.org/app-guid": "app-guid-3"}))
 		})
 	})
 })

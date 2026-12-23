@@ -2,6 +2,7 @@ package reconciler
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"code.cloudfoundry.org/k8s-policy-agent/internal/cni"
@@ -10,6 +11,7 @@ import (
 
 	"code.cloudfoundry.org/lager/v3"
 	policy "code.cloudfoundry.org/policy_client"
+	networkingv1 "k8s.io/api/networking/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/labels"
@@ -25,7 +27,7 @@ type networkPolicyReconciler struct {
 }
 
 type Reconciler interface {
-	Reconcile(securityGroups []policy.SecurityGroup, networkPolicies []*policy.Policy) error
+	Reconcile(securityGroups []policy.SecurityGroup, policies []*policy.Policy) error
 }
 
 func New(k8sclient client.Client, translator cni.Translator, config *config.Config, logger lager.Logger) Reconciler {
@@ -37,50 +39,40 @@ func New(k8sclient client.Client, translator cni.Translator, config *config.Conf
 	}
 }
 
-func (r *networkPolicyReconciler) Reconcile(securityGroups []policy.SecurityGroup, networkPolicies []*policy.Policy) error {
-	// Create a set of current security group GUIDs
-	currentGUIDs := map[string]struct{}{}
+func (r *networkPolicyReconciler) Reconcile(securityGroups []policy.SecurityGroup, policies []*policy.Policy) error {
+	return errors.Join(
+		r.reconcile(&networkingv1.NetworkPolicyList{}, c2cPolicies(r.config.Namespace, policies), equalNetworkPolicies),
+		r.reconcile(r.translator.GetListType(), r.asgPolicies(securityGroups), r.translator.Equals),
+	)
+}
+
+func (r *networkPolicyReconciler) asgPolicies(securityGroups []policy.SecurityGroup) []client.Object {
+	netpols := make([]client.Object, 0, len(securityGroups))
 	for _, asg := range securityGroups {
-		currentGUIDs[asg.Guid] = struct{}{}
-	}
-
-	aggregatePolicies := map[string]map[string][]policy.Destination{}
-	for _, p := range networkPolicies {
-		currentGUIDs[fmt.Sprintf("c2c-%s", p.Source.ID)] = struct{}{}
-
-		if _, exists := aggregatePolicies[p.Source.ID]; !exists {
-			aggregatePolicies[p.Source.ID] = map[string][]policy.Destination{}
+		netpol, err := r.translator.TranslateASG(asg)
+		if err != nil {
+			r.logger.Error("not able to translate ASG", err, lager.Data{"asg_name": asg.Name})
+			continue
 		}
+		netpols = append(netpols, netpol)
+	}
+	return netpols
+}
 
-		aggregatePolicies[p.Source.ID][p.Destination.ID] = append(aggregatePolicies[p.Source.ID][p.Destination.ID], p.Destination)
+func (r *networkPolicyReconciler) reconcile(existing client.ObjectList, desired []client.Object, equals func(a, b client.Object) bool) error {
+	desiredNames := map[string]struct{}{}
+	for _, netpol := range desired {
+		desiredNames[netpol.GetName()] = struct{}{}
 	}
 
-	err := r.removeObsoleteNetworkPolicies(currentGUIDs)
-	if err != nil {
+	if err := r.removeObsoleteNetworkPolicies(existing, desiredNames); err != nil {
 		r.logger.Error("failed to remove obsolete network policies", err)
 		return err
 	}
 
-	for _, asg := range securityGroups {
-		netpol, err := r.translator.TranslateASG(asg)
-		if err != nil {
-			return fmt.Errorf("not able to translate ASG '%v': %w", asg, err)
-		}
-
-		if err := r.createOrUpdateNetworkPolicy(netpol); err != nil {
-			r.logger.Error("failed to create/update network policy", err, lager.Data{"asg_name": asg.Name})
-			return err
-		}
-	}
-
-	for sourceID, destinations := range aggregatePolicies {
-		netpol, err := r.translator.TranslatePolicy(sourceID, destinations)
-		if err != nil {
-			return fmt.Errorf("not able to translate Policy for app %q: %w", sourceID, err)
-		}
-
-		if err := r.createOrUpdateNetworkPolicy(netpol); err != nil {
-			r.logger.Error("failed to create/update network policy", err, lager.Data{"policy_source_id": sourceID})
+	for _, netpol := range desired {
+		if err := r.createOrUpdateNetworkPolicy(netpol, equals); err != nil {
+			r.logger.Error("failed to create/update network policy", err, lager.Data{"policy_name": netpol.GetName()})
 			return err
 		}
 	}
@@ -88,12 +80,12 @@ func (r *networkPolicyReconciler) Reconcile(securityGroups []policy.SecurityGrou
 	return nil
 }
 
-func (r *networkPolicyReconciler) removeObsoleteNetworkPolicies(currentGUIDs map[string]struct{}) error {
-	policies := r.translator.GetListType()
+func (r *networkPolicyReconciler) removeObsoleteNetworkPolicies(policies client.ObjectList, desiredNames map[string]struct{}) error {
 	if err := r.k8sclient.List(context.Background(), policies, &client.ListOptions{
+		Namespace:     r.config.Namespace,
 		LabelSelector: labels.SelectorFromValidatedSet(map[string]string{types.NetworkPoliciesAppLabelKey: types.NetworkPoliciesAppLabelValue}),
 	}); err != nil {
-		r.logger.Error("failed to list CiliumNetworkPolicies", err)
+		r.logger.Error("failed to list NetworkPolicies", err)
 		return err
 	}
 
@@ -103,7 +95,7 @@ func (r *networkPolicyReconciler) removeObsoleteNetworkPolicies(currentGUIDs map
 			return fmt.Errorf("failed to cast object to client.Object: %w", err)
 		}
 
-		if _, exists := currentGUIDs[accessor.GetName()]; !exists {
+		if _, exists := desiredNames[accessor.GetName()]; !exists {
 			err := r.k8sclient.Delete(context.Background(), accessor.(client.Object))
 			if err != nil {
 				r.logger.Error("failed to delete obsolete NetworkPolicy", err, lager.Data{"policy_name": accessor.GetName()})
@@ -116,7 +108,7 @@ func (r *networkPolicyReconciler) removeObsoleteNetworkPolicies(currentGUIDs map
 	})
 }
 
-func (r *networkPolicyReconciler) createOrUpdateNetworkPolicy(obj client.Object) error {
+func (r *networkPolicyReconciler) createOrUpdateNetworkPolicy(obj client.Object, equals func(a, b client.Object) bool) error {
 	existing := obj.DeepCopyObject().(client.Object)
 	if err := r.k8sclient.Get(context.Background(), client.ObjectKeyFromObject(obj), existing); err != nil {
 		if !apierrors.IsNotFound(err) {
@@ -129,14 +121,14 @@ func (r *networkPolicyReconciler) createOrUpdateNetworkPolicy(obj client.Object)
 			return err
 		}
 
-		r.logger.Info("created NetworkPolicy", lager.Data{"asg_guid": obj.GetName()})
+		r.logger.Info("created NetworkPolicy", lager.Data{"policy_name": obj.GetName()})
 		return nil
 	}
 
 	obj.SetResourceVersion(existing.GetResourceVersion())
 
-	if r.translator.Equals(existing, obj) {
-		r.logger.Debug("unchanged NetworkPolicy, no update necessary", lager.Data{"asg_guid": obj.GetName()})
+	if equals(existing, obj) {
+		r.logger.Debug("unchanged NetworkPolicy, no update necessary", lager.Data{"policy_name": obj.GetName()})
 		return nil
 	}
 
@@ -145,6 +137,6 @@ func (r *networkPolicyReconciler) createOrUpdateNetworkPolicy(obj client.Object)
 		return err
 	}
 
-	r.logger.Debug("updated NetworkPolicy", lager.Data{"asg_guid": obj.GetName()})
+	r.logger.Debug("updated NetworkPolicy", lager.Data{"policy_name": obj.GetName()})
 	return nil
 }
