@@ -10,14 +10,12 @@ import (
 	"code.cloudfoundry.org/k8s-policy-agent/internal/cni/util"
 	"code.cloudfoundry.org/k8s-policy-agent/internal/types"
 	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	policy "code.cloudfoundry.org/policy_client"
 	ciliumv2 "github.com/cilium/cilium/pkg/k8s/apis/cilium.io/v2"
 	slimv1 "github.com/cilium/cilium/pkg/k8s/slim/k8s/apis/meta/v1"
 	ciliumapi "github.com/cilium/cilium/pkg/policy/api"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 )
@@ -39,7 +37,7 @@ func (t *translator) AddToScheme(scheme *runtime.Scheme) {
 
 // Equals implements [cni.Translator].
 func (t *translator) Equals(a client.Object, b client.Object) bool {
-	return a.(*ciliumv2.CiliumNetworkPolicy).Specs.DeepEqual(ptr.To(b.(*ciliumv2.CiliumNetworkPolicy).Specs))
+	return a.(*ciliumv2.CiliumNetworkPolicy).Specs.DeepEqual(new(b.(*ciliumv2.CiliumNetworkPolicy).Specs))
 }
 
 // GetListType implements [cni.Translator].
@@ -71,74 +69,15 @@ func (t *translator) TranslateASG(asg policy.SecurityGroup) (client.Object, erro
 	}
 
 	cnp := &ciliumv2.CiliumNetworkPolicy{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      asg.Guid,
-			Namespace: t.namespace,
-			Labels: map[string]string{
-				types.NetworkPoliciesAppLabelKey:      types.NetworkPoliciesAppLabelValue,
-				types.NetworkPoliciesRuleNameLabelKey: asg.Name,
-			},
+		Name:      asg.Guid,
+		Namespace: t.namespace,
+		Labels: map[string]string{
+			types.NetworkPoliciesAppLabelKey:      types.NetworkPoliciesAppLabelValue,
+			types.NetworkPoliciesRuleNameLabelKey: asg.Name,
 		},
 		Specs: specs,
 	}
 	return cnp, nil
-}
-
-// TranslatePolicy implements [cni.Translator].
-func (t *translator) TranslatePolicy(sourceID string, destinationMap map[string][]policy.Destination) (client.Object, error) {
-	egressRules := []ciliumapi.EgressRule{}
-	for destinationID, destinations := range destinationMap {
-		egressRule := ciliumapi.EgressRule{
-			EgressCommonRule: ciliumapi.EgressCommonRule{
-				ToEndpoints: []ciliumapi.EndpointSelector{
-					{
-						LabelSelector: &slimv1.LabelSelector{
-							MatchLabels: map[string]string{
-								"cloudfoundry.org/app-guid": destinationID,
-							},
-						},
-					},
-				},
-			},
-			ToPorts: ciliumapi.PortRules{
-				{
-					Ports: []ciliumapi.PortProtocol{},
-				},
-			},
-		}
-
-		for _, dest := range destinations {
-			egressRule.ToPorts[0].Ports = append(egressRule.ToPorts[0].Ports, ciliumapi.PortProtocol{
-				Port:     fmt.Sprintf("%d", dest.Ports.Start),
-				EndPort:  int32(dest.Ports.End),
-				Protocol: ciliumapi.L4Proto(strings.ToUpper(dest.Protocol)),
-			})
-		}
-
-		egressRules = append(egressRules, egressRule)
-	}
-
-	return &ciliumv2.CiliumNetworkPolicy{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      fmt.Sprintf("c2c-%s", sourceID),
-			Namespace: t.namespace,
-			Labels: map[string]string{
-				types.NetworkPoliciesAppLabelKey: types.NetworkPoliciesAppLabelValue,
-			},
-		},
-		Specs: ciliumapi.Rules{
-			&ciliumapi.Rule{
-				EndpointSelector: ciliumapi.EndpointSelector{
-					LabelSelector: &slimv1.LabelSelector{
-						MatchLabels: map[string]string{
-							"cloudfoundry.org/app-guid": sourceID,
-						},
-					},
-				},
-				Egress: egressRules,
-			},
-		},
-	}, nil
 }
 
 func createCiliumEgressRulesFromASG(asgRules []policy.SecurityGroupRule) []ciliumapi.EgressRule {
@@ -160,9 +99,7 @@ func createCiliumEgressRulesFromASG(asgRules []policy.SecurityGroupRule) []ciliu
 		}
 
 		egressRule := ciliumapi.EgressRule{
-			EgressCommonRule: ciliumapi.EgressCommonRule{
-				ToCIDR: cidrsList,
-			},
+			ToCIDR: cidrsList,
 		}
 
 		switch rule.Protocol {
@@ -195,7 +132,7 @@ func toPorts(portStr string, protocol ciliumapi.L4Proto) []ciliumapi.PortRule {
 	}
 
 	var portRules []ciliumapi.PortRule
-	for _, port := range strings.Split(portStr, ",") {
+	for port := range strings.SplitSeq(portStr, ",") {
 		portRange := strings.SplitN(strings.TrimSpace(port), "-", 2)
 
 		var (

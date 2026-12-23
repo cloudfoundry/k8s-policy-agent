@@ -63,7 +63,7 @@ func (a *policyAgent) Start(ctx context.Context) error {
 }
 
 func (a *policyAgent) reconcile() {
-	policies, err := a.policyClient.GetPolicies()
+	policies, err := a.fetchPolicies()
 	if err != nil {
 		a.logger.Error("error fetching policies", err, lager.Data{
 			"policy_server_url": a.config.PolicyServerURL,
@@ -80,11 +80,23 @@ func (a *policyAgent) reconcile() {
 	}
 
 	if err := a.reconciler.Reconcile(securityGroups, policies); err != nil {
-		a.logger.Error("error reconciling security groups", err)
+		a.logger.Error("error reconciling policies", err)
 	}
 }
 
+func (a *policyAgent) fetchPolicies() ([]*policy.Policy, error) {
+	if !a.config.EnablePolicies {
+		return nil, nil
+	}
+
+	return a.policyClient.GetPolicies()
+}
+
 func (a *policyAgent) fetchSecurityGroups() ([]policy.SecurityGroup, error) {
+	if !a.config.EnableASGs {
+		return nil, nil
+	}
+
 	pods := &corev1.PodList{}
 	if err := a.k8sclient.List(context.Background(), pods); err != nil {
 		a.logger.Error("error listing pods", err)

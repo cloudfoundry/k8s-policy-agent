@@ -41,6 +41,8 @@ var _ = Describe("Config", func() {
 				"TLS_KEY_PATH":             "/custom/key",
 				"TLS_CA_PATH":              "/custom/ca",
 				"CNI":                      "foo",
+				"ENABLE_ASGS":              "false",
+				"ENABLE_POLICIES":          "false",
 			}, &config.Config{
 				PolicyServerURL:       "http://example.com",
 				Namespace:             "custom-ns",
@@ -50,6 +52,8 @@ var _ = Describe("Config", func() {
 				TLSKeyPath:            "/custom/key",
 				TLSCAPath:             "/custom/ca",
 				CNI:                   "foo",
+				EnableASGs:            false,
+				EnablePolicies:        false,
 			}),
 			Entry("only required variable set, defaults applied", map[string]string{
 				"POLICY_SERVER_URL": "http://example.com",
@@ -62,6 +66,8 @@ var _ = Describe("Config", func() {
 				TLSKeyPath:            config.DefaultTLSKeyPath,
 				TLSCAPath:             config.DefaultTLSCAPath,
 				CNI:                   config.DefaultCNI,
+				EnableASGs:            true,
+				EnablePolicies:        true,
 			}),
 		)
 
@@ -95,6 +101,12 @@ var _ = Describe("Config", func() {
 			It("panics with helpful message if POLICY_SERVER_URL is missing", func() {
 				Expect(os.Unsetenv("POLICY_SERVER_URL")).To(Succeed())
 				Expect(func() { config.Load() }).To(PanicWith(ContainSubstring("POLICY_SERVER_URL")))
+			})
+
+			It("panics if ENABLE_ASGS is not a boolean", func() {
+				setEnvWithCleanup("POLICY_SERVER_URL", "http://example.com")
+				setEnvWithCleanup("ENABLE_ASGS", "no")
+				Expect(func() { config.Load() }).To(PanicWith(ContainSubstring("ENABLE_ASGS")))
 			})
 		})
 	})

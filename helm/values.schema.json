@@ -11,6 +11,12 @@
     "cni": {
       "type": "string"
     },
+    "enableASGs": {
+      "type": "boolean"
+    },
+    "enablePolicies": {
+      "type": "boolean"
+    },
     "image": {
       "additionalProperties": false,
       "properties": {
